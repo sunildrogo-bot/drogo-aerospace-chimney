@@ -32,7 +32,8 @@ def process_job(app, job):
         with candidate.open('rb') as stream:
             result = store_uploads(app.static_folder, job['project_id'],
                                    [StoredFile(job['filename'], stream)],
-                                   require_model=job['filename'].lower().endswith('.3tz'))
+                                   require_model=job['filename'].lower().endswith('.3tz'),
+                                   trusted_spool_path=candidate)
         if result.get('model_path'):
             with app.app_context():
                 project = db.session.get(ChimneyProject, job['project_id'])

@@ -158,7 +158,42 @@ def _copy_upload(source, dest: Path, used_bytes: list[int]) -> int:
     return size
 
 
-def store_uploads(static_root: str | Path, project_id: int, uploads: list, require_model: bool = False) -> dict:
+
+def _link_completed_upload(source_path: Path, destination: Path, static_root: Path) -> int:
+    """Reuse a fully received upload without copying multi-gigabyte archives.
+
+    Only the internal worker may supply this path. The expected source is
+    /static/uploads/chimney_tiles/_upload_jobs/<project>/<job>/upload.part.
+    Hard links do not add archive bytes; deleting the finished spool entry
+    does not remove the model's preserved original inside its new bundle.
+    """
+    jobs_root = (static_root / 'uploads' / 'chimney_tiles' / '_upload_jobs').resolve()
+    try:
+        if source_path.is_symlink():
+            raise AssetUploadError('Upload spool must be a regular file.')
+        source = source_path.resolve(strict=True)
+        parts = source.relative_to(jobs_root).parts
+        if len(parts) != 3 or not parts[0].isdigit() or not parts[1] or parts[2] != 'upload.part':
+            raise AssetUploadError('Upload spool is outside the trusted job folder.')
+        if not stat.S_ISREG(source.stat().st_mode):
+            raise AssetUploadError('Upload spool must be a regular file.')
+        size = source.stat().st_size
+        if size < 1 or size > MAX_REQUEST_BYTES:
+            raise AssetUploadError('Upload spool exceeds the configured file limit.', 413)
+        # We deliberately do not silently fall back to another 10+ GiB copy:
+        # both locations must belong to the same persistent uploads volume.
+        if source.stat().st_dev != destination.parent.stat().st_dev:
+            raise AssetUploadError('Upload staging is not on the same persistent volume.', 507)
+        os.link(source, destination, follow_symlinks=False)
+        return size
+    except (OSError, ValueError) as exc:
+        if isinstance(exc, AssetUploadError):
+            raise
+        raise AssetUploadError('Could not reuse the received upload safely; no existing model was changed.', 507) from exc
+
+
+def store_uploads(static_root: str | Path, project_id: int, uploads: list, require_model: bool = False,
+                  trusted_spool_path: str | Path | None = None) -> dict:
     """Save new files in a brand-new directory. Never delete or overwrite an old model.
 
     Returns the inventory metadata and a candidate model path relative to static/.
@@ -168,6 +203,8 @@ def store_uploads(static_root: str | Path, project_id: int, uploads: list, requi
     if not files:
         raise AssetUploadError('Select at least one file to upload.')
     static_root = Path(static_root)
+    if trusted_spool_path is not None and len(files) != 1:
+        raise AssetUploadError('A trusted upload spool may contain only one file.')
     root = static_root / 'uploads' / 'chimney_tiles' / str(project_id)
     bundles_root = root / 'asset_uploads'
     bundles_root.mkdir(parents=True, exist_ok=True)
@@ -196,7 +233,19 @@ def store_uploads(static_root: str | Path, project_id: int, uploads: list, requi
         for index, file in enumerate(files):
             name = secure_filename(Path(file.filename).name)
             original = originals / name
-            byte_count = _copy_upload(file, original, copied)
+            if trusted_spool_path is not None:
+                source = Path(trusted_spool_path)
+                # Preserve the per-project job ownership boundary even if
+                # a caller accidentally supplies another project's job.
+                job_root = (static_root / 'uploads' / 'chimney_tiles' / '_upload_jobs' / str(project_id)).resolve()
+                try:
+                    source.resolve(strict=True).relative_to(job_root)
+                except (OSError, ValueError) as exc:
+                    raise AssetUploadError('Upload job does not belong to this project.', 403) from exc
+                byte_count = _link_completed_upload(source, original, static_root)
+                copied[0] += byte_count
+            else:
+                byte_count = _copy_upload(file, original, copied)
             ext = original.suffix.lower()
             if ext in {'.zip', '.3tz'}:
                 if not zipfile.is_zipfile(original):
