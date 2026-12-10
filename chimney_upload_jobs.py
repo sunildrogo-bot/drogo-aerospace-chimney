@@ -17,7 +17,9 @@ import shutil
 import uuid
 
 from werkzeug.utils import secure_filename
-from chimney_asset_storage import ACCEPTED_EXTS, MAX_REQUEST_BYTES
+from chimney_asset_storage import (ACCEPTED_EXTS, MAX_REQUEST_BYTES,
+    MAX_EXPANDED_BYTES, MIN_FREE_SPACE, LARGE_ARCHIVE_THRESHOLD_BYTES,
+    LARGE_UPLOAD_DISK_RESERVE_BYTES)
 
 CHUNK_MAX = 8 * 1024 * 1024
 JOB_ID_RE = re.compile(r'^[a-f0-9]{32}$')
@@ -90,7 +92,19 @@ def new_job(static_folder, project_id, filename, size, user_id=None):
         raise UploadJobError('File is empty or exceeds the configured limit.', 413)
     root = jobs_root(static_folder)
     root.mkdir(parents=True, exist_ok=True)
-    if shutil.disk_usage(root).free < size + 1024 ** 3:
+    free_bytes = shutil.disk_usage(root).free
+    if name.lower().endswith('.3tz') and size >= LARGE_ARCHIVE_THRESHOLD_BYTES:
+        # Worst-case approved extraction size. No upload starts when there
+        # is too little room for archive + expanded tiles + 8 GiB reserve.
+        needed = size + MAX_EXPANDED_BYTES + LARGE_UPLOAD_DISK_RESERVE_BYTES
+        if free_bytes < needed:
+            raise UploadJobError(
+                f'Not enough VPS space for a large 3TZ: at least '
+                f'{needed / (1024 ** 3):.1f} GiB free is required for '
+                f'the archive, extracted tiles and safety reserve; '
+                f'only {free_bytes / (1024 ** 3):.1f} GiB is available. '
+                'Existing models are safe.', 507)
+    elif free_bytes < size + MIN_FREE_SPACE:
         raise UploadJobError('Not enough disk space to safely receive this upload.', 507)
     job_id = uuid.uuid4().hex
     folder = _job_dir(static_folder, project_id, job_id)
@@ -146,6 +160,14 @@ def append_chunk(static_folder, project_id, job_id, offset, body):
             return public_job(job)
         if received + len(body) > job['size']:
             raise UploadJobError('Chunk exceeds declared file size.', 413)
+        reserve = (LARGE_UPLOAD_DISK_RESERVE_BYTES
+                   if job['filename'].lower().endswith('.3tz')
+                   and job['size'] >= LARGE_ARCHIVE_THRESHOLD_BYTES
+                   else MIN_FREE_SPACE)
+        if shutil.disk_usage(folder).free < len(body) + reserve:
+            raise UploadJobError(
+                'VPS free space is too low to continue. Upload paused safely; '
+                'resume when sufficient space is available.', 507)
         with (folder / 'upload.part').open('r+b') as out:
             # After a crash, discard only uncommitted tail bytes in this
             # *new* staging file; never touch a pre-existing project asset.

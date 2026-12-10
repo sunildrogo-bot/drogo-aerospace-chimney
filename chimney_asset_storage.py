@@ -22,6 +22,12 @@ MAX_REQUEST_BYTES = int(os.environ.get('CHIMNEY_MAX_UPLOAD_BYTES', str(8 * 1024 
 MAX_EXPANDED_BYTES = int(os.environ.get('CHIMNEY_MAX_EXPANDED_BYTES', str(16 * 1024 ** 3)))
 MAX_ARCHIVE_FILES = int(os.environ.get('CHIMNEY_MAX_ARCHIVE_FILES', '100000'))
 MIN_FREE_SPACE = int(os.environ.get('CHIMNEY_MIN_FREE_DISK_BYTES', str(1024 ** 3)))
+# A large 3TZ needs both its original archive and extracted tiles on disk.
+# Preserve meaningful free space for PostgreSQL, the OS, and other uploads.
+LARGE_ARCHIVE_THRESHOLD_BYTES = 4 * 1024 ** 3
+LARGE_UPLOAD_DISK_RESERVE_BYTES = max(
+    MIN_FREE_SPACE, int(os.environ.get('CHIMNEY_LARGE_UPLOAD_RESERVE_BYTES', str(8 * 1024 ** 3)))
+)
 ORTHO_EXTS = {'.tif', '.tiff', '.geotiff', '.jp2', '.jpg', '.jpeg', '.png', '.webp', '.mbtiles'}
 ACCEPTED_EXTS = ORTHO_EXTS | {'.zip', '.3tz', '.json'}
 MODEL_CONTENT_EXTS = {'.b3dm', '.i3dm', '.pnts', '.cmpt', '.glb', '.gltf', '.bin', '.subtree'}
@@ -106,8 +112,13 @@ def _extract_archive(archive_path: Path, destination: Path, disk_root: Path, tot
             members, expanded = _safe_members(archive)
             if total_state[0] + expanded > MAX_EXPANDED_BYTES:
                 raise AssetUploadError('Combined archives expand beyond the safety limit.', 413)
-            if shutil.disk_usage(disk_root).free < expanded + MIN_FREE_SPACE:
-                raise AssetUploadError('Not enough VPS disk space to extract this archive safely. No existing files were changed.', 507)
+            reserve = (LARGE_UPLOAD_DISK_RESERVE_BYTES
+                       if archive_path.stat().st_size >= LARGE_ARCHIVE_THRESHOLD_BYTES
+                       else MIN_FREE_SPACE)
+            if shutil.disk_usage(disk_root).free < expanded + reserve:
+                raise AssetUploadError(
+                    'Not enough free VPS space to extract this archive while keeping a '
+                    'safe reserve. Existing models have not been changed.', 507)
             destination.mkdir(parents=True, exist_ok=False)
             for entry, rel in members:
                 output = destination.joinpath(*rel.parts)

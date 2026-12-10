@@ -54,6 +54,27 @@ class PersistentQueueTests(unittest.TestCase):
         self.assertEqual(original.read_bytes(), b'KEEP THIS OLD MODEL')
         self.assertEqual(list_jobs(self.static, 1)[0]['state'], 'failed')
 
+    def test_large_3tz_refuses_low_space_before_creating_upload(self):
+        # A 10 GiB 3TZ is allowed by a configured 12 GiB max, but must not
+        # start unless the original, worst-case extraction, and reserve fit.
+        with patch('chimney_upload_jobs.MAX_REQUEST_BYTES', 12 * 1024 ** 3):
+            self.disk.return_value.free = 32 * 1024 ** 3
+            with self.assertRaisesRegex(UploadJobError, 'Not enough VPS space'):
+                new_job(self.static, 1, 'large.3tz', 10 * 1024 ** 3)
+            self.disk.return_value.free = 50 * 1024 ** 3
+            state = new_job(self.static, 1, 'large.3tz', 10 * 1024 ** 3)
+            self.assertEqual(state['state'], 'uploading')
+            self.assertEqual(state['received'], 0)
+
+    def test_chunk_respects_disk_reserve_without_truncating_spool(self):
+        state = new_job(self.static, 1, 'small.3tz', 4)
+        self.disk.return_value.free = 1024 ** 3
+        with self.assertRaisesRegex(UploadJobError, 'free space is too low'):
+            append_chunk(self.static, 1, state['id'], 0, b'ab')
+        self.assertEqual(get_job(self.static, 1, state['id'])['received'], 0)
+        from chimney_upload_jobs import _job_dir
+        self.assertEqual((_job_dir(self.static, 1, state['id']) / 'upload.part').stat().st_size, 0)
+
     def test_duplicate_chunk_is_idempotent_and_mismatch_is_rejected(self):
         job = new_job(self.static, 1, 'scan.zip', 10)
         append_chunk(self.static, 1, job['id'], 0, b'hello')
