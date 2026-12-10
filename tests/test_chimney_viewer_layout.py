@@ -45,6 +45,15 @@ class ChimneyViewerLayoutTests(unittest.TestCase):
         self.assertNotIn('cesium-credit-lightbox-overlay{display:none', self.html)
         self.assertNotIn("creditContainer.style.display = 'none'", self.viewer)
 
+    def test_large_upload_feedback(self):
+        assets = self.assets
+        self.assertIn("getElementById('upload-status')", assets)
+        self.assertIn("getElementById('upload-progress-fill')", assets)
+        self.assertIn('maxUploadBytes && file.size > maxUploadBytes', assets)
+        self.assertIn('lastUploadError', assets)
+        route = (ROOT / 'chimney_routes.py').read_text()
+        self.assertIn("info['max_upload_bytes'] = CHIMNEY_UPLOAD_LIMIT_BYTES", route)
+
     def test_client_measure_safe_and_report_fallback(self):
         self.assertIn(
             "document.getElementById('btn-add-defect')?.classList.remove('active');",

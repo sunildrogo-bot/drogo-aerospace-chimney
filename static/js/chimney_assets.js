@@ -78,6 +78,12 @@
     if (legacyTrack && busy) legacyTrack.classList.add('show');
     if (legacyFill && busy) legacyFill.style.width = progressValue.value + '%';
     if (legacyPct && busy) legacyPct.textContent = progressValue.value + '% transferred';
+    if (busy && !error && indicator) {
+      indicator.hidden = false;
+      indicator.classList.remove('error');
+      indicator.textContent = progressValue.value + '%';
+      indicator.title = text;
+    }
     if (error && indicator) {
       indicator.hidden = false;
       indicator.textContent = '!';
@@ -134,6 +140,8 @@
         : failedJob ? 'A recent file upload failed; open Manage Files for details.' : '';
     }
     if (!busy) {
+      if (lastUploadError) { message(lastUploadError, true); }
+      else {
       const active = activeJob;
       if (active) {
         const pct = active.size ? Math.round(100 * active.received / active.size) : 0;
@@ -148,6 +156,7 @@
         if (failed) message(`${failed.filename}: ${failed.error || 'Processing failed. Existing files safe.'}`, true);
         else if (jobs[0] && jobs[0].state === 'completed') message(`${jobs[0].filename} — processed successfully on server.`);
         else message('');
+      }
       }
     }
     if (data.has_model && !previousModel && !busy) {
@@ -213,16 +222,22 @@
     if (!window.CHIM_IS_ADMIN || !files || !files.length || busy) return;
     busy = true;
     controls.forEach(btn => btn.disabled = true);
+    lastUploadError = '';
     progress.hidden = false;
     progressValue.value = 0;
+    message('Selected ' + files[0].name + ' (' + humanSize(files[0].size) + '). Checking server upload limit and available storage…');
     try {
+      await refresh(); // Read the current configured limit before starting transfer.
       for (const file of Array.from(files)) await uploadOne(file);
     } catch (error) {
-      message(`Upload paused: ${error.message || 'Network interrupted'}. Re-select the same file to resume; existing data is safe.`, true);
+      lastUploadError = 'Upload stopped: ' + (error.message || 'Network interrupted')
+        + ' Existing models and saved inspection data are unchanged.';
+      message(lastUploadError, true);
     } finally {
       busy = false;
       controls.forEach(btn => btn.disabled = false);
       await refresh();
+      if (lastUploadError) message(lastUploadError, true);
     }
   };
   if (input) input.addEventListener('change', () => window.chimQueueFiles(input.files));
