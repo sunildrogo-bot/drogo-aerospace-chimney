@@ -45,10 +45,20 @@
   const list = document.getElementById('chim-assets-list');
   const progress = document.getElementById('chim-assets-progress');
   const progressValue = document.getElementById('chim-assets-progress-value');
+  // The first-model overlay needs the SAME progress as the hidden file menu.
+  const legacyStatus = document.getElementById('upload-status');
+  const legacyTrack = document.getElementById('upload-progress-track');
+  const legacyFill = document.getElementById('upload-progress-fill');
+  const legacyPct = document.getElementById('upload-progress-pct');
   const controls = Array.from(root.querySelectorAll('[data-upload-kind]'));
   const CHUNK = 6 * 1024 * 1024;  // below 8 MiB server limit
   let busy = false;
   let previousModel = !!window.CHIM_TILESET_URL;
+  let lastUploadError = '';
+  let maxUploadBytes = null;
+  const humanSize = bytes => bytes >= 1024 ** 3
+    ? (bytes / (1024 ** 3)).toFixed(2) + ' GiB'
+    : (bytes / (1024 ** 2)).toFixed(1) + ' MiB';
 
   const accepts = {
     '3tz': '.3tz,.zip',
@@ -60,6 +70,20 @@
   function message(text, error) {
     status.textContent = text;
     status.classList.toggle('error', !!error);
+    if (legacyStatus) {
+      legacyStatus.textContent = text;
+      legacyStatus.classList.toggle('error', !!error);
+      legacyStatus.classList.toggle('ok', !!text && !error);
+    }
+    if (legacyTrack && busy) legacyTrack.classList.add('show');
+    if (legacyFill && busy) legacyFill.style.width = progressValue.value + '%';
+    if (legacyPct && busy) legacyPct.textContent = progressValue.value + '% transferred';
+    if (error && indicator) {
+      indicator.hidden = false;
+      indicator.textContent = '!';
+      indicator.classList.add('error');
+      indicator.title = text;
+    }
   }
   function errorText(r, obj) { return obj.error || `HTTP ${r.status}: request failed.`; }
   async function readJson(r) {
@@ -69,6 +93,8 @@
     return result;
   }
   function showAssets(data) {
+    if (Number.isSafeInteger(data.max_upload_bytes) && data.max_upload_bytes > 0)
+      maxUploadBytes = data.max_upload_bytes;
     const byType = data.by_type || {};
     ['3tz','ortho','tileset_json'].forEach(kind => {
       const row = root.querySelector(`[data-asset-kind="${kind}"]`);
@@ -145,6 +171,10 @@
   };
 
   async function uploadOne(file) {
+    if (maxUploadBytes && file.size > maxUploadBytes) {
+      throw new Error('File is ' + humanSize(file.size) + ', above the portal limit of ' + humanSize(maxUploadBytes) + '. No data was transferred.');
+    }
+    message('Checking server capacity for ' + file.name + ' (' + humanSize(file.size) + ')…');
     const res = await readJson(await fetch(`${api}/jobs`, {cache:'no-store'}));
     // Resume only the job created from *this* browser session, not a
     // similarly named upload started by a different administrator.
@@ -161,6 +191,8 @@
       window.sessionStorage.setItem(resumeKey, job.id);
     }
     let offset = job.received;
+    progressValue.value = Math.round(100 * offset / file.size);
+    message('Uploading ' + file.name + ': ' + progressValue.value + '% (' + humanSize(offset) + ' / ' + humanSize(file.size) + '). Keep this page open.');
     while (offset < file.size) {
       const block = file.slice(offset, Math.min(offset + CHUNK, file.size));
       const response = await fetch(`${api}/jobs/${job.id}/chunk`, {
@@ -170,10 +202,10 @@
       job = await readJson(response);
       offset = job.received;
       progressValue.value = Math.round(100 * offset / file.size);
-      message(`${file.name}: transferred ${progressValue.value}% — ${job.state === 'queued' ? 'processing will continue on server' : 'uploading'}`);
+      message(file.name + ': ' + progressValue.value + '% — ' + humanSize(offset) + ' of ' + humanSize(file.size) + ' received. ' + (job.state === 'queued' ? 'Server processing started.' : 'Keep this page open.'));
     }
     window.sessionStorage.removeItem(resumeKey);
-    message(`${file.name} uploaded to server. Processing continues even if you leave this page.`);
+    message(file.name + ' fully received; server validation and extraction now continue.');
     await refresh();
   }
 

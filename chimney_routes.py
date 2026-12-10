@@ -28,7 +28,8 @@ from models import db, ChimneyProject, ChimneyDefect, ChimneyProjectAccess, Acti
 import settings as app_settings
 from chimney_security import PhotoUploadError, store_verified_photo, has_chimney_module
 from chimney_asset_storage import (AssetUploadError, store_uploads as store_chimney_assets,
-                                  inventory as chimney_asset_inventory)
+                                  inventory as chimney_asset_inventory,
+                                  MAX_REQUEST_BYTES as CHIMNEY_UPLOAD_LIMIT_BYTES)
 from chimney_upload_jobs import (UploadJobError, new_job as new_upload_job,
      list_jobs as list_upload_jobs, append_chunk as append_upload_chunk,
      summary as upload_job_summary)
@@ -422,6 +423,7 @@ def api_chimney_assets(chimney_id):
     if request.method == 'GET':
         info = chimney_asset_inventory(current_app.static_folder, project.id, project.tileset_path or '')
         info['jobs'] = list_upload_jobs(current_app.static_folder, project.id)
+        info['max_upload_bytes'] = CHIMNEY_UPLOAD_LIMIT_BYTES
         return jsonify(info)
     # Legacy multipart route: still supported non-destructively. New UI uses
     # the chunked background endpoints below to avoid worker timeouts.
