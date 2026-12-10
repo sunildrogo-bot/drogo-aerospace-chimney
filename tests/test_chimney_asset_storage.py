@@ -86,6 +86,48 @@ class SafeChimneyUploads(unittest.TestCase):
         self.assertEqual(len(grouped['ortho']), 1)
         self.assertEqual(len(grouped['tileset_json']), 1)
 
+    def test_worker_hardlinks_completed_spool_without_copying_archive(self):
+        # The worker and bundle are on the same persistent storage volume.
+        # Linking the spool avoids a second copy of a 10 GiB archive.
+        source = archive({'tileset.json': TILESET, 'tiles/segment.glb': b'model'})
+        spool = (self.static_root / 'uploads/chimney_tiles/_upload_jobs'
+                 / '42' / ('a' * 32) / 'upload.part')
+        spool.parent.mkdir(parents=True)
+        spool.write_bytes(source)
+        data = store_uploads(
+            self.static_root, 42, [Upload('scene.3tz', b'')],
+            require_model=True, trusted_spool_path=spool)
+        bundle = self.base / 'asset_uploads' / data['bundle_id']
+        original_copy = bundle / 'originals' / 'scene.3tz'
+        self.assertTrue(original_copy.exists())
+        self.assertEqual(original_copy.stat().st_ino, spool.stat().st_ino)
+        self.assertTrue((bundle / 'extracted/0/tileset.json').exists())
+        self.assertEqual(self.original.read_bytes(), b'ORIGINAL MODEL MUST SURVIVE')
+        # Worker completion removes only its own staged entry. The archive
+        # and extracted model remain accessible through the bundle.
+        spool.unlink()
+        self.assertEqual(original_copy.read_bytes(), source)
+
+    def test_worker_rejects_foreign_project_spool(self):
+        spool = (self.static_root / 'uploads/chimney_tiles/_upload_jobs'
+                 / '99' / ('f' * 32) / 'upload.part')
+        spool.parent.mkdir(parents=True)
+        spool.write_bytes(archive({'tileset.json': TILESET,
+                                   'tile.b3dm': b'geometry'}))
+        with self.assertRaisesRegex(AssetUploadError, 'does not belong'):
+            store_uploads(self.static_root, 42, [Upload('scene.3tz', b'')],
+                          require_model=True, trusted_spool_path=spool)
+        self.assertEqual(self.original.read_bytes(), b'ORIGINAL MODEL MUST SURVIVE')
+
+    def test_worker_rejects_spool_outside_upload_queue(self):
+        outside = self.base / 'not-a-job.3tz'
+        outside.write_bytes(archive({'tileset.json': TILESET,
+                                     'tile.b3dm': b'geometry'}))
+        with self.assertRaises(AssetUploadError):
+            store_uploads(self.static_root, 42, [Upload('scene.3tz', b'')],
+                          require_model=True, trusted_spool_path=outside)
+        self.assertEqual(self.original.read_bytes(), b'ORIGINAL MODEL MUST SURVIVE')
+
     def test_3tz_without_model_content_does_not_claim_success(self):
         source = archive({'tileset.json': TILESET})
         with self.assertRaises(AssetUploadError):
